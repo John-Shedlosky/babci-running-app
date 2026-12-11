@@ -1,9 +1,9 @@
-YAML
-name: Build iOS App (Capacitor)
+﻿name: Build iOS App (Capacitor)
 
 on:
   push:
-    branches: [ main ]
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
