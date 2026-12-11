@@ -1,3 +1,4 @@
+YAML
 name: Build iOS App (Capacitor)
 
 on:
@@ -19,21 +20,27 @@ jobs:
 
       - name: Install dependencies & sync Capacitor iOS
         run: |
-          npm install
+          npm ci || npm install
+          chmod +x node_modules/.bin/* || true
           npx cap sync ios
 
-      - name: Build Unsigned iOS App Archive
+      - name: Build Unsigned iOS App & Package IPA
         run: |
           xcodebuild -project ios/App/App.xcodeproj \
             -scheme App \
             -configuration Release \
             -sdk iphoneos \
-            -archivePath $RUNNER_TEMP/App.xcarchive \
+            -archivePath "${{ github.workspace }}/build/App.xcarchive" \
             CODE_SIGNING_ALLOWED=NO \
             archive
 
-      - name: Upload Built App Artifact
-        uses: actions/upload-artifact@v4
+          mkdir -p "${{ github.workspace }}/build/Payload"
+          cp -R "${{ github.workspace }}/build/App.xcarchive/Products/Applications/App.app" "${{ github.workspace }}/build/Payload/"
+          cd "${{ github.workspace }}/build"
+          zip -qr BabciRunning.ipa Payload
+
+      - name: Upload Ready-to-Sign IPA Artifact
+        uses: actions/upload-artifact@v5
         with:
-          name: ios-app-archive
-          path: ${{ env.RUNNER_TEMP }}/App.xcarchive
+          name: BabciRunning-ipa
+          path: ${{ github.workspace }}/build/BabciRunning.ipa
