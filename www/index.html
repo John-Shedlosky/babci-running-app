@@ -1954,7 +1954,7 @@
         <div class="setting-row">
           <div class="setting-header">
             <span class="setting-title">Smooth GPS</span>
-            <button type="button" class="toggle-pill-btn active" id="smoothBtn">On (3.5s Avg)</button>
+            <button type="button" class="toggle-pill-btn active" id="smoothBtn">On (2.5s Avg)</button>
           </div>
           <div class="setting-sub">
             Averages live MPH and pace over a 3.5-second rolling window to prevent second-to-second bounce.
@@ -2461,7 +2461,8 @@
     const STORAGE_COMMUNITY_AUTH_KEY = "babci_dzia_community_auth_v1";
     const METERS_PER_MILE = 1609.344;
     const METERS_PER_KM = 1000.0;
-    const SMOOTH_WINDOW_MS = 3500; // 3.5-second rolling window for smoothed MPH and min/mile
+    const SMOOTH_WINDOW_MS = 2500; // 2.5-second rolling window for smoothed MPH and min/mile
+    const HERO_DISPLAY_INTERVAL_MS = 1200; // Refresh live MPH & min/mi every 1.2s so walking speed never freezes at 0
 
     // Pace zone colors (in seconds per mile/km relative to overall workout average)
     const COLOR_YELLOW = "#facc15";
@@ -3095,7 +3096,7 @@
 
     function updateSmoothButtonUI() {
       smoothBtn.classList.toggle("active", smoothingEnabled);
-      smoothBtn.textContent = smoothingEnabled ? "On (3.5s Avg)" : "Off (Raw GPS)";
+      smoothBtn.textContent = smoothingEnabled ? "On (2.5s Avg)" : "Off (Raw GPS)";
       smoothBtn.setAttribute("aria-pressed", smoothingEnabled ? "true" : "false");
     }
 
@@ -5061,11 +5062,14 @@
           return;
         }
 
-        // Accuracy-scaled displacement gate `max(4.0m, accuracy * 0.75)` to block standing/room jitter
-        const minDisplacementMeters = Math.max(4.0, accVal * 0.75);
+        // Native iOS WKWebView-tuned displacement gate:
+        // Blocks standing/indoor jitter (~1-2.5m) while allowing steady 2.0-3.5 mph walking steps (~3m+)
+        const minDisplacementMeters = IS_CAPACITOR_NATIVE
+          ? Math.max(3.0, Math.min(8.5, accVal * 0.55))
+          : Math.max(3.5, Math.min(10.0, accVal * 0.65));
 
         // Detect a true background catch-up gap (> 5s between GPS updates with meaningful displacement)
-        const isCatchUpGap = dt > 5.0 && straightMeters >= Math.max(10.0, minDisplacementMeters) && impliedStraightSpeed > 0.65 && impliedStraightSpeed <= maxAllowedMps;
+        const isCatchUpGap = dt > 5.0 && straightMeters >= Math.max(9.0, minDisplacementMeters) && impliedStraightSpeed > 0.55 && impliedStraightSpeed <= maxAllowedMps;
 
         if (isCatchUpGap) {
           const snapped = await fetchOsrmFootRoute(
@@ -5138,56 +5142,46 @@
           const anchorDt = Math.max(0.1, (now - stationaryAnchor.tsMs) / 1000);
           const anchorSpeedMps = anchorDistMeters / anchorDt;
 
-          const hasDoppler = typeof dopplerSpeed === "number" && !Number.isNaN(dopplerSpeed) && dopplerSpeed >= 0;
-          // When indoors/weak (acc > 10m) or short step (< 12m), require valid positive Doppler speed >= 0.65 m/s (~1.45 mph)
-          const requiresStrictDoppler = accVal > 10.0 || anchorDistMeters < 12.0;
-          const dopplerMoving = requiresStrictDoppler
-            ? (hasDoppler && dopplerSpeed >= 0.65)
-            : (!hasDoppler || dopplerSpeed >= 0.55);
+          // Note: iOS CoreLocation reports dopplerSpeed as -1 (invalid) at slow walking speeds (< ~3.3 mph).
+          // Treat dopplerSpeed < 0 as "unavailable" rather than "stationary 0 m/s", and only treat dopplerSpeed >= 0 as a real velocity reading.
+          const hasValidDoppler = typeof dopplerSpeed === "number" && !Number.isNaN(dopplerSpeed) && dopplerSpeed >= 0;
+          const dopplerConfirmsStationary = hasValidDoppler && dopplerSpeed < 0.35 && accVal <= 10.0;
+          const dopplerMoving = !dopplerConfirmsStationary;
 
           const candBearing = computeBearingRad(stationaryAnchor.lat, stationaryAnchor.lng, latitude, longitude);
 
-          // Check bearing bounce against last accepted movement
+          // Reject only true ~180° multipath ping-pong bounces (turn >= 160° in <= 2.5s), allowing natural yard turns
           let isMultipathBounce = false;
-          if (prevAcceptedFix && prevAcceptedFix.bearingRad !== null && anchorDt <= 4.0 && anchorDistMeters < 14.0) {
+          if (prevAcceptedFix && prevAcceptedFix.bearingRad !== null && anchorDt <= 2.5 && anchorDistMeters < 10.0) {
             const turnDeg = angularDiffDeg(prevAcceptedFix.bearingRad, candBearing);
-            if (turnDeg >= 135) {
+            if (turnDeg >= 160) {
               isMultipathBounce = true;
             }
           }
 
-          if (!isMultipathBounce && anchorDistMeters >= minDisplacementMeters && anchorSpeedMps > 0.6 && dopplerMoving) {
-            // Require 2-of-3 sustained directional confirmation when moving slowly (< 1.5 m/s / ~3.3 mph)
-            // so a single room bounce never commits distance
-            const isSlowWalk = anchorSpeedMps < 1.5 && (!hasDoppler || dopplerSpeed < 1.5);
-            if (isSlowWalk && !pendingStepCandidate) {
+          // Minimum walking speed threshold: 0.45 m/s (~1.0 mph)
+          if (!isMultipathBounce && anchorDistMeters >= minDisplacementMeters && anchorSpeedMps >= 0.45 && dopplerMoving) {
+            // Single-step confirmation only when GPS accuracy is poor (> 12m, e.g., indoors)
+            const needsIndoorConfirmation = accVal > 12.0 && anchorSpeedMps < 1.35 && !hasValidDoppler;
+            if (needsIndoorConfirmation && !pendingStepCandidate) {
               pendingStepCandidate = { lat: latitude, lng: longitude, tsMs: now, bearingRad: candBearing };
-              rawSpeed = 0;
-              if (kalmanState) {
-                kalmanState.vLat = 0;
-                kalmanState.vLng = 0;
-              }
+              lastGpsTimestamp = now;
               return;
             }
 
-            if (isSlowWalk && pendingStepCandidate) {
+            if (needsIndoorConfirmation && pendingStepCandidate) {
               const stepTurnDeg = angularDiffDeg(pendingStepCandidate.bearingRad, candBearing);
               const totalFromAnchor = haversineMeters(stationaryAnchor.lat, stationaryAnchor.lng, latitude, longitude);
-              if (stepTurnDeg > 105 || totalFromAnchor < minDisplacementMeters) {
-                // Bounce reversed direction inside room — discard candidate without adding distance
+              if (stepTurnDeg >= 155 || totalFromAnchor < minDisplacementMeters) {
                 pendingStepCandidate = null;
-                rawSpeed = 0;
-                if (kalmanState) {
-                  kalmanState.vLat = 0;
-                  kalmanState.vLng = 0;
-                }
+                lastGpsTimestamp = now;
                 return;
               }
             }
 
             segmentMeters = anchorDistMeters;
-            const blendedSpeed = hasDoppler && dopplerSpeed > 0.3
-              ? 0.75 * dopplerSpeed + 0.25 * anchorSpeedMps
+            const blendedSpeed = (hasValidDoppler && dopplerSpeed >= 0.45)
+              ? 0.65 * dopplerSpeed + 0.35 * anchorSpeedMps
               : anchorSpeedMps;
             rawSpeed = Math.min(blendedSpeed, maxAllowedMps);
             isMoving = true;
@@ -5199,20 +5193,22 @@
             stationaryAnchor = { lat: latitude, lng: longitude, tsMs: now };
             pendingStepCandidate = null;
           } else {
-            rawSpeed = 0;
             pendingStepCandidate = null;
-            // Zero out Kalman velocity while stationary so residual velocity does not drift across a room
-            if (kalmanState) {
-              kalmanState.vLat = 0;
-              kalmanState.vLng = 0;
+            // Only zero out speed & Kalman velocity if we haven't moved for > 2.8 seconds (prevents 1-tick dropouts to 0 MPH)
+            const idleDurationMs = Date.now() - lastMoveEpochMs;
+            if (idleDurationMs > 2800 || dopplerConfirmsStationary) {
+              rawSpeed = 0;
+              if (kalmanState) {
+                kalmanState.vLat = 0;
+                kalmanState.vLng = 0;
+              }
+              if (smoothingEnabled) {
+                currentSpeedMps = 0;
+                smoothedSpeedMps = 0;
+                speedSampleBuffer = [];
+              }
             }
-            // Do not advance lastCoords while stationary so the anchor stays pinned to your real spot
             lastGpsTimestamp = now;
-            if (smoothingEnabled) {
-              currentSpeedMps = 0;
-              smoothedSpeedMps = 0;
-              speedSampleBuffer = [];
-            }
             render();
             return;
           }
@@ -5238,7 +5234,7 @@
         if (
           currentSpeedMps === null ||
           smoothedSpeedMps === 0 ||
-          nowPerf - lastHeroDisplayUpdateMs >= SMOOTH_WINDOW_MS
+          nowPerf - lastHeroDisplayUpdateMs >= HERO_DISPLAY_INTERVAL_MS
         ) {
           currentSpeedMps = smoothedSpeedMps;
           lastHeroDisplayUpdateMs = nowPerf;
@@ -5311,6 +5307,51 @@
         err.code === 1 ? "GPS denied" : "GPS weak";
     }
 
+    let capacitorWatchCallbackId = null;
+
+    function startActiveGpsWatch(successCb, errorCb) {
+      const CapGeo = window.Capacitor?.Plugins?.Geolocation;
+      if (IS_CAPACITOR_NATIVE && CapGeo && typeof CapGeo.watchPosition === "function") {
+        CapGeo.watchPosition(
+          { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
+          (position, err) => {
+            if (err) {
+              errorCb(err);
+            } else if (position) {
+              successCb(position);
+            }
+          }
+        ).then((cbId) => {
+          capacitorWatchCallbackId = cbId;
+        }).catch(() => {
+          watchId = navigator.geolocation.watchPosition(successCb, errorCb, {
+            enableHighAccuracy: true,
+            maximumAge: 0,
+            timeout: 15000
+          });
+        });
+        return;
+      }
+
+      watchId = navigator.geolocation.watchPosition(successCb, errorCb, {
+        enableHighAccuracy: true,
+        maximumAge: 0,
+        timeout: 15000
+      });
+    }
+
+    function clearActiveGpsWatch() {
+      const CapGeo = window.Capacitor?.Plugins?.Geolocation;
+      if (capacitorWatchCallbackId !== null && CapGeo && typeof CapGeo.clearWatch === "function") {
+        CapGeo.clearWatch({ id: capacitorWatchCallbackId }).catch(() => {});
+        capacitorWatchCallbackId = null;
+      }
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+      }
+    }
+
     function startOrResumeTracking() {
       if (!("geolocation" in navigator)) {
         alert("Geolocation is not supported by this browser. Open in Safari or Chrome.");
@@ -5347,12 +5388,8 @@
       gpsStatusEl.className = "status-pill searching";
       gpsStatusTextEl.textContent = "Acquiring GPS…";
 
-      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
-      watchId = navigator.geolocation.watchPosition(onPosition, onPositionError, {
-        enableHighAccuracy: true,
-        maximumAge: 0,
-        timeout: 15000
-      });
+      clearActiveGpsWatch();
+      startActiveGpsWatch(onPosition, onPositionError);
 
       clearInterval(timerInterval);
       timerInterval = setInterval(() => syncElapsedFromWallClock(true), 250);
@@ -5376,10 +5413,7 @@
       lastHeroDisplayUpdateMs = 0;
       lastSecondaryDisplayUpdateMs = 0;
 
-      if (watchId !== null) {
-        navigator.geolocation.clearWatch(watchId);
-        watchId = null;
-      }
+      clearActiveGpsWatch();
       clearInterval(timerInterval);
       saveActiveTripDraft();
 
@@ -5394,10 +5428,7 @@
       if (sessionState === "running") {
         syncElapsedFromWallClock(false);
       }
-      if (watchId !== null) {
-        navigator.geolocation.clearWatch(watchId);
-        watchId = null;
-      }
+      clearActiveGpsWatch();
       clearInterval(timerInterval);
       clearInterval(autoSaveInterval);
 
