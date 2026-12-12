@@ -1669,7 +1669,7 @@
     <div class="modal-card" style="max-width: 440px;">
       <div class="eyebrow" style="display:flex; justify-content:space-between; align-items:center;">
         <span>About This App</span>
-        <span id="aboutBuildBadge" style="background:var(--accent-dim); border:1px solid rgba(16,185,129,0.45); color:var(--accent); padding:2px 8px; border-radius:999px; font-size:0.7rem;">Build v65</span>
+        <span id="aboutBuildBadge" style="background:var(--accent-dim); border:1px solid rgba(16,185,129,0.45); color:var(--accent); padding:2px 8px; border-radius:999px; font-size:0.7rem;">Build v69</span>
       </div>
       <h2 style="font-size: 1.25rem; line-height: 1.25;">Alexandra and Brooke Running App Built for Babci, Dzia Dzia, Friends &amp; Family</h2>
       <div class="modal-body-scroll" style="margin-bottom: 12px;">
@@ -1688,7 +1688,7 @@
             <strong>THE SOFTWARE IS PROVIDED &ldquo;AS IS&rdquo;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.</strong>
           </div>
           <div id="aboutVersionFooter" style="margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 0.78rem; font-weight: 700; color: var(--accent);">
-            Installed Build: v65 (2026-12-11) — Native iOS Capacitor Edition
+            Installed Build: v69 (2026-12-11) — Native iOS Capacitor Edition
           </div>
           <div style="margin-top: 10px;">
             <a href="https://opensource.org/license/mit" target="_blank" rel="noopener noreferrer" style="color: var(--accent); font-size: 0.82rem; font-weight: 700; text-decoration: underline;">
@@ -2466,7 +2466,7 @@
     // ==========================================
     // 1. Constants & State
     // ==========================================
-    const APP_BUILD_VERSION = "v65";
+    const APP_BUILD_VERSION = "v69";
     const APP_BUILD_DATE = "2026-12-11";
     const STORAGE_TRIPS_KEY = "fitness_gps_trips_v4";
     const STORAGE_ACTIVE_KEY = "fitness_gps_active_v4";
@@ -2503,6 +2503,7 @@
       permissionState: "unknown",
       coords: null,
       timestamp: null,
+      receivedEpochMs: 0,
       fixCount: 0,
       errorMessage: null
     };
@@ -3217,6 +3218,15 @@
         }).addTo(routeLayerGroup);
       }
 
+      // Draw white-ringed green start anchor dot so origin is always visible on the route map
+      L.circleMarker([points[0].lat, points[0].lng], {
+        radius: 6,
+        fillColor: "#10b981",
+        fillOpacity: 1,
+        color: "#ffffff",
+        weight: 2
+      }).addTo(routeLayerGroup);
+
       const lastPt = points[points.length - 1];
       const lastZone = getGradientColorForSpeed(lastPt.speedMps, distStats);
       positionMarker.setStyle({ fillColor: lastZone.hex });
@@ -3840,15 +3850,33 @@
         }).catch(() => {});
       }
 
-      if (preRunWatchId !== null) navigator.geolocation.clearWatch(preRunWatchId);
-      preRunWatchId = navigator.geolocation.watchPosition(
-        (pos) => {
+      if (preRunWatchId !== null && preRunGpsInfo.status !== "error") return; // Keep single persistent CoreLocation stream alive across all states
+      if (preRunWatchId !== null && typeof preRunWatchId === "number") {
+        try { navigator.geolocation.clearWatch(preRunWatchId); } catch {}
+        preRunWatchId = null;
+      }
+
+      let lastDedupKey = "";
+      const handleIncomingHardwareFix = (pos) => {
+          if (!pos || !pos.coords) return;
+          const dedupKey = `${pos.timestamp}_${pos.coords.latitude.toFixed(6)}_${pos.coords.longitude.toFixed(6)}`;
+          if (dedupKey === lastDedupKey) return;
+          lastDedupKey = dedupKey;
+
           preRunGpsInfo.status = "locked";
           preRunGpsInfo.permissionState = "granted";
           preRunGpsInfo.coords = pos.coords;
           preRunGpsInfo.timestamp = pos.timestamp;
+          preRunGpsInfo.receivedEpochMs = Date.now();
           preRunGpsInfo.fixCount += 1;
           preRunGpsInfo.errorMessage = null;
+
+          // If an active workout is running, route every fix directly into onPosition() without restarting watchPosition
+          if (sessionState === "running") {
+            onPosition(pos);
+            return;
+          }
+
           lastCoords = { latitude: pos.coords.latitude, longitude: pos.coords.longitude };
 
           if (!mapModalOverlay.classList.contains("hidden") && (!currentTrip || !currentTrip.path || currentTrip.path.length === 0) && modalMap && positionMarker) {
@@ -3894,25 +3922,55 @@
               render();
             }
           }
-        },
-        (err) => {
-          preRunGpsInfo.status = "error";
-          preRunGpsInfo.errorMessage =
-            err.code === 1
-              ? "Location permission denied. Allow Location access in Safari Settings."
-              : err.message || "Unable to acquire GPS signal.";
-          if (sessionState === "idle" || sessionState === "completed") {
-            gpsStatusEl.className = "status-pill";
-            gpsStatusTextEl.textContent = "GPS error";
-            if (sessionState === "idle") render();
-          }
-        },
+        };
+
+      const handleIncomingHardwareError = (err) => {
+        if (sessionState === "running") {
+          onPositionError(err);
+          return;
+        }
+        preRunGpsInfo.status = "error";
+        preRunGpsInfo.errorMessage =
+          err && err.code === 1
+            ? "Location permission denied. Allow Location access in Settings."
+            : (err && err.message) || "Unable to acquire GPS signal.";
+        if (sessionState === "idle" || sessionState === "completed") {
+          gpsStatusEl.className = "status-pill";
+          gpsStatusTextEl.textContent = "GPS error";
+          if (sessionState === "idle") render();
+        }
+      };
+
+      // Always keep WKWebView's native CoreLocation watchPosition running
+      preRunWatchId = navigator.geolocation.watchPosition(
+        handleIncomingHardwareFix,
+        handleIncomingHardwareError,
         {
           enableHighAccuracy: true,
           maximumAge: 0,
           timeout: 15000
         }
       );
+
+      // Also attach @capacitor/geolocation if installed (deduplicated above) without replacing preRunWatchId
+      const CapGeo = window.Capacitor?.Plugins?.Geolocation;
+      if (IS_CAPACITOR_NATIVE && CapGeo && typeof CapGeo.watchPosition === "function" && capacitorWatchCallbackId === null) {
+        capacitorWatchCallbackId = "cap_starting";
+        CapGeo.watchPosition(
+          { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
+          (position, err) => {
+            if (err) {
+              if (preRunGpsInfo.fixCount === 0) handleIncomingHardwareError(err);
+            } else if (position) {
+              handleIncomingHardwareFix(position);
+            }
+          }
+        ).then((cbId) => {
+          capacitorWatchCallbackId = cbId;
+        }).catch(() => {
+          capacitorWatchCallbackId = null;
+        });
+      }
     }
 
     function stopPreRunGpsProbe() {
@@ -5066,12 +5124,14 @@
     let prevAcceptedFix = null; // { lat, lng, tsMs, bearingRad }
     let stationaryAnchor = null; // { lat, lng, tsMs }
     let pendingStepCandidate = null; // { lat, lng, tsMs, bearingRad }
+    let catchUpInFlight = false;
 
     function resetGpsKalmanFilter() {
       kalmanState = null;
       prevAcceptedFix = null;
       stationaryAnchor = null;
       pendingStepCandidate = null;
+      catchUpInFlight = false;
     }
 
     // Computes initial compass bearing (radians, -PI..PI) from (lat1, lng1) -> (lat2, lng2)
@@ -5140,11 +5200,12 @@
     }
 
     async function onPosition(pos) {
-      if (sessionState !== "running") return;
+      if (sessionState !== "running" || catchUpInFlight) return;
 
 
       const { latitude: rawLat, longitude: rawLng, speed: dopplerSpeed, accuracy, altitude, altitudeAccuracy } = pos.coords;
-      const now = (typeof pos.timestamp === "number" && pos.timestamp > 1e11) ? pos.timestamp : Date.now();
+      const rawTs = (typeof pos.timestamp === "number" && pos.timestamp > 1e11) ? pos.timestamp : Date.now();
+      const now = lastGpsTimestamp ? Math.max(rawTs, lastGpsTimestamp + 250) : rawTs;
 
       // Reject only very coarse cell/Wi-Fi fixes (> 25m) from adding distance
       if (accuracy && accuracy > 25) {
@@ -5163,17 +5224,15 @@
 
       const accVal = typeof accuracy === "number" && accuracy > 0 ? accuracy : 8.0;
       const accDisplay = accVal <= 5 ? `±${accVal.toFixed(1)}m` : `±${Math.round(accVal)}m`;
+      const ptCount = currentTrip && currentTrip.path ? currentTrip.path.length : 0;
       gpsStatusEl.className = "status-pill active";
-      gpsStatusTextEl.textContent = `GPS on (${accDisplay})`;
+      gpsStatusTextEl.textContent = `GPS on (${accDisplay}) • ${ptCount} pt${ptCount === 1 ? "" : "s"}`;
 
       if (!currentTrip) currentTrip = createNewTrip();
 
-      // Run 2D Position/Velocity Kalman filter weighted by 1/accuracy^2
-      const filtered = smoothingEnabled
-        ? updateGpsKalman(rawLat, rawLng, accVal, now)
-        : { lat: rawLat, lng: rawLng };
-      const latitude = filtered.lat;
-      const longitude = filtered.lng;
+      // Use direct hardware GPS coordinates for immediate distance & route polyline response
+      const latitude = rawLat;
+      const longitude = rawLng;
 
       // Check cached Open-Meteo DEM terrain elevation for current coordinates immediately
       const demKey = getDemGridKey(latitude, longitude);
@@ -5207,20 +5266,26 @@
           return;
         }
 
-        // Responsive displacement gate: blocks stationary ~1m jitter while registering normal walking & running
-        const minDisplacementMeters = Math.max(2.0, Math.min(6.0, accVal * 0.40));
+        // Responsive displacement gate: blocks stationary ~1m jitter while registering every walking/running step
+        const minDisplacementMeters = Math.max(1.8, Math.min(5.0, accVal * 0.35));
 
         // Detect a true background catch-up gap (> 5s between GPS updates with meaningful displacement)
         const isCatchUpGap = dt > 5.0 && straightMeters >= Math.max(9.0, minDisplacementMeters) && impliedStraightSpeed > 0.55 && impliedStraightSpeed <= maxAllowedMps;
 
         if (isCatchUpGap) {
-          const snapped = await fetchOsrmFootRoute(
-            lastCoords.latitude,
-            lastCoords.longitude,
-            latitude,
-            longitude,
-            straightMeters
-          );
+          catchUpInFlight = true;
+          let snapped = null;
+          try {
+            snapped = await fetchOsrmFootRoute(
+              lastCoords.latitude,
+              lastCoords.longitude,
+              latitude,
+              longitude,
+              straightMeters
+            );
+          } finally {
+            catchUpInFlight = false;
+          }
 
           if (sessionState !== "running" || !currentTrip) return;
 
@@ -5287,7 +5352,7 @@
           // Note: iOS CoreLocation reports dopplerSpeed as -1 (invalid) at slow walking speeds (< ~3.3 mph).
           // Treat dopplerSpeed < 0 as "unavailable" rather than "stationary 0 m/s", and only treat dopplerSpeed >= 0 as a real velocity reading.
           const hasValidDoppler = typeof dopplerSpeed === "number" && !Number.isNaN(dopplerSpeed) && dopplerSpeed >= 0;
-          const dopplerConfirmsStationary = hasValidDoppler && dopplerSpeed < 0.35 && accVal <= 10.0;
+          const dopplerConfirmsStationary = hasValidDoppler && dopplerSpeed < 0.30 && accVal <= 8.0 && anchorDistMeters < 3.5;
           const dopplerMoving = !dopplerConfirmsStationary;
 
           const candBearing = computeBearingRad(stationaryAnchor.lat, stationaryAnchor.lng, latitude, longitude);
@@ -5301,8 +5366,8 @@
             }
           }
 
-          // Minimum walking speed threshold: 0.35 m/s (~0.78 mph)
-          if (!isMultipathBounce && anchorDistMeters >= minDisplacementMeters && anchorSpeedMps >= 0.35 && dopplerMoving) {
+          // Minimum walking speed threshold: 0.30 m/s (~0.67 mph)
+          if (!isMultipathBounce && anchorDistMeters >= minDisplacementMeters && anchorSpeedMps >= 0.30 && dopplerMoving) {
             // Single-step confirmation only when GPS accuracy is poor (> 16m, e.g., indoors)
             const needsIndoorConfirmation = accVal > 16.0 && anchorSpeedMps < 1.2 && !hasValidDoppler;
             if (needsIndoorConfirmation && !pendingStepCandidate) {
@@ -5336,6 +5401,11 @@
             pendingStepCandidate = null;
           } else {
             pendingStepCandidate = null;
+            // Slide stationaryAnchor.tsMs forward while stationary so idle wait time (e.g. standing still after tapping Start)
+            // never inflates anchorDt and suppresses anchorSpeedMps when you begin walking!
+            if (stationaryAnchor && anchorDistMeters < minDisplacementMeters) {
+              stationaryAnchor.tsMs = Math.max(stationaryAnchor.tsMs, now - 1200);
+            }
             // Only zero out speed & Kalman velocity if we haven't moved for > 2.8 seconds (prevents 1-tick dropouts to 0 MPH)
             const idleDurationMs = Date.now() - lastMoveEpochMs;
             if (idleDurationMs > 2800 || dopplerConfirmsStationary) {
@@ -5540,8 +5610,9 @@
 
     function startActiveGpsWatch(successCb, errorCb) {
       clearActiveGpsWatch();
+      startPreRunGpsProbe();
 
-      // 1. Native iOS BackgroundGeolocation plugin (continues updating CLLocationManager while screen is locked)
+      // Attach Native iOS BackgroundGeolocation plugin (continues updating CLLocationManager while screen is locked)
       const BgGeo = window.Capacitor?.Plugins?.BackgroundGeolocation;
       if (IS_CAPACITOR_NATIVE && BgGeo && typeof BgGeo.addWatcher === "function") {
         BgGeo.addWatcher(
@@ -5578,13 +5649,6 @@
           bgGeoWatcherId = watcherId;
         }).catch(() => {});
       }
-
-      // 2. Foreground CoreLocation stream via WKWebView's navigator.geolocation bridge
-      watchId = navigator.geolocation.watchPosition(successCb, errorCb, {
-        enableHighAccuracy: true,
-        maximumAge: 0,
-        timeout: 15000
-      });
     }
 
     function clearActiveGpsWatch() {
@@ -5592,11 +5656,6 @@
       if (bgGeoWatcherId !== null && BgGeo && typeof BgGeo.removeWatcher === "function") {
         BgGeo.removeWatcher({ id: bgGeoWatcherId }).catch(() => {});
         bgGeoWatcherId = null;
-      }
-      const CapGeo = window.Capacitor?.Plugins?.Geolocation;
-      if (capacitorWatchCallbackId !== null && CapGeo && typeof CapGeo.clearWatch === "function") {
-        CapGeo.clearWatch({ id: capacitorWatchCallbackId }).catch(() => {});
-        capacitorWatchCallbackId = null;
       }
       if (watchId !== null) {
         navigator.geolocation.clearWatch(watchId);
@@ -5614,7 +5673,7 @@
         clearTimeout(savedStatusTimeout);
         savedStatusTimeout = null;
       }
-      stopPreRunGpsProbe();
+      startPreRunGpsProbe();
       pauseModalOverlay.classList.add("hidden");
 
       if (!IS_CAPACITOR_NATIVE) {
@@ -5642,7 +5701,10 @@
       lastAnchorEpochMs = startNow;
       lastMoveEpochMs = startNow;
       resetGpsKalmanFilter();
-      if (preRunGpsInfo && preRunGpsInfo.coords && currentTrip.path.length === 0) {
+      const preFixAgeMs = (preRunGpsInfo && preRunGpsInfo.receivedEpochMs > 0)
+        ? Math.abs(startNow - preRunGpsInfo.receivedEpochMs)
+        : Infinity;
+      if (preRunGpsInfo && preRunGpsInfo.coords && preFixAgeMs <= 15000 && currentTrip.path.length === 0) {
         const c0 = preRunGpsInfo.coords;
         lastCoords = { latitude: c0.latitude, longitude: c0.longitude };
         lastGpsTimestamp = startNow;
@@ -5661,17 +5723,16 @@
       gpsStatusEl.className = "status-pill searching";
       gpsStatusTextEl.textContent = "Acquiring GPS…";
 
-      // Paint running state, start clock heartbeat & Lock Screen live readout BEFORE invoking native bridges
+      // Paint running state & start clock heartbeat immediately; defer native background bridges cleanly
       render();
       startLiveClockHeartbeat();
-      startLockScreenLiveWidget();
 
-      clearActiveGpsWatch();
       setTimeout(() => {
         if (sessionState === "running") {
           startActiveGpsWatch(onPosition, onPositionError);
+          startLockScreenLiveWidget();
         }
-      }, 50);
+      }, 250);
 
       clearInterval(autoSaveInterval);
       autoSaveInterval = setInterval(saveActiveTripDraft, 10000);
