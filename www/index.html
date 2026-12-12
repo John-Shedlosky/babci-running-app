@@ -1669,7 +1669,7 @@
     <div class="modal-card" style="max-width: 440px;">
       <div class="eyebrow" style="display:flex; justify-content:space-between; align-items:center;">
         <span>About This App</span>
-        <span id="aboutBuildBadge" style="background:var(--accent-dim); border:1px solid rgba(16,185,129,0.45); color:var(--accent); padding:2px 8px; border-radius:999px; font-size:0.7rem;">Build v63</span>
+        <span id="aboutBuildBadge" style="background:var(--accent-dim); border:1px solid rgba(16,185,129,0.45); color:var(--accent); padding:2px 8px; border-radius:999px; font-size:0.7rem;">Build v65</span>
       </div>
       <h2 style="font-size: 1.25rem; line-height: 1.25;">Alexandra and Brooke Running App Built for Babci, Dzia Dzia, Friends &amp; Family</h2>
       <div class="modal-body-scroll" style="margin-bottom: 12px;">
@@ -1688,7 +1688,7 @@
             <strong>THE SOFTWARE IS PROVIDED &ldquo;AS IS&rdquo;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.</strong>
           </div>
           <div id="aboutVersionFooter" style="margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 0.78rem; font-weight: 700; color: var(--accent);">
-            Installed Build: v63 (2026-12-11) — Native iOS Capacitor Edition
+            Installed Build: v65 (2026-12-11) — Native iOS Capacitor Edition
           </div>
           <div style="margin-top: 10px;">
             <a href="https://opensource.org/license/mit" target="_blank" rel="noopener noreferrer" style="color: var(--accent); font-size: 0.82rem; font-weight: 700; text-decoration: underline;">
@@ -2466,7 +2466,7 @@
     // ==========================================
     // 1. Constants & State
     // ==========================================
-    const APP_BUILD_VERSION = "v63";
+    const APP_BUILD_VERSION = "v65";
     const APP_BUILD_DATE = "2026-12-11";
     const STORAGE_TRIPS_KEY = "fitness_gps_trips_v4";
     const STORAGE_ACTIVE_KEY = "fitness_gps_active_v4";
@@ -3230,10 +3230,13 @@
 
     function updateLiveMapIfVisible(lat, lng) {
       if (mapModalOverlay.classList.contains("hidden")) return;
-      if (!inspectedTrip || (currentTrip && inspectedTrip.id !== currentTrip.id)) return;
+      if (!inspectedTrip || !currentTrip) return;
+      if (inspectedTrip.id !== currentTrip.id) return;
+      inspectedTrip = currentTrip;
+      ensureModalMapInitialized();
       if (!modalMap) return;
 
-      // Re-render color segments so existing segments also stay accurate as overall workout average evolves
+      // Re-render color segments and live marker position
       drawColorCodedRouteSegments(currentTrip);
 
       if (autoFollowMap) {
@@ -3323,6 +3326,7 @@
         }
       }
       lastAnchorEpochMs = nowEpoch;
+      updateLockScreenLiveWidget(false);
       if (shouldRender) render();
     }
 
@@ -5140,12 +5144,12 @@
 
 
       const { latitude: rawLat, longitude: rawLng, speed: dopplerSpeed, accuracy, altitude, altitudeAccuracy } = pos.coords;
-      const now = pos.timestamp;
+      const now = (typeof pos.timestamp === "number" && pos.timestamp > 1e11) ? pos.timestamp : Date.now();
 
-      // Reject coarse / indoor Wi-Fi & multipath fixes (> 18m) from adding distance
-      if (accuracy && accuracy > 18) {
+      // Reject only very coarse cell/Wi-Fi fixes (> 25m) from adding distance
+      if (accuracy && accuracy > 25) {
         gpsStatusEl.className = "status-pill searching";
-        gpsStatusTextEl.textContent = `Weak/Indoor GPS (±${Math.round(accuracy)}m)`;
+        gpsStatusTextEl.textContent = `Weak GPS (±${Math.round(accuracy)}m)`;
         currentSpeedMps = 0;
         smoothedSpeedMps = 0;
         speedSampleBuffer = [];
@@ -5203,11 +5207,8 @@
           return;
         }
 
-        // Native iOS WKWebView-tuned displacement gate:
-        // Blocks standing/indoor jitter (~1-2.5m) while allowing steady 2.0-3.5 mph walking steps (~3m+)
-        const minDisplacementMeters = IS_CAPACITOR_NATIVE
-          ? Math.max(3.0, Math.min(8.5, accVal * 0.55))
-          : Math.max(3.5, Math.min(10.0, accVal * 0.65));
+        // Responsive displacement gate: blocks stationary ~1m jitter while registering normal walking & running
+        const minDisplacementMeters = Math.max(2.0, Math.min(6.0, accVal * 0.40));
 
         // Detect a true background catch-up gap (> 5s between GPS updates with meaningful displacement)
         const isCatchUpGap = dt > 5.0 && straightMeters >= Math.max(9.0, minDisplacementMeters) && impliedStraightSpeed > 0.55 && impliedStraightSpeed <= maxAllowedMps;
@@ -5300,10 +5301,10 @@
             }
           }
 
-          // Minimum walking speed threshold: 0.45 m/s (~1.0 mph)
-          if (!isMultipathBounce && anchorDistMeters >= minDisplacementMeters && anchorSpeedMps >= 0.45 && dopplerMoving) {
-            // Single-step confirmation only when GPS accuracy is poor (> 12m, e.g., indoors)
-            const needsIndoorConfirmation = accVal > 12.0 && anchorSpeedMps < 1.35 && !hasValidDoppler;
+          // Minimum walking speed threshold: 0.35 m/s (~0.78 mph)
+          if (!isMultipathBounce && anchorDistMeters >= minDisplacementMeters && anchorSpeedMps >= 0.35 && dopplerMoving) {
+            // Single-step confirmation only when GPS accuracy is poor (> 16m, e.g., indoors)
+            const needsIndoorConfirmation = accVal > 16.0 && anchorSpeedMps < 1.2 && !hasValidDoppler;
             if (needsIndoorConfirmation && !pendingStepCandidate) {
               pendingStepCandidate = { lat: latitude, lng: longitude, tsMs: now, bearingRad: candBearing };
               lastGpsTimestamp = now;
@@ -5313,7 +5314,7 @@
             if (needsIndoorConfirmation && pendingStepCandidate) {
               const stepTurnDeg = angularDiffDeg(pendingStepCandidate.bearingRad, candBearing);
               const totalFromAnchor = haversineMeters(stationaryAnchor.lat, stationaryAnchor.lng, latitude, longitude);
-              if (stepTurnDeg >= 155 || totalFromAnchor < minDisplacementMeters) {
+              if (stepTurnDeg >= 165 || totalFromAnchor < minDisplacementMeters) {
                 pendingStepCandidate = null;
                 lastGpsTimestamp = now;
                 return;
@@ -5321,7 +5322,7 @@
             }
 
             segmentMeters = anchorDistMeters;
-            const blendedSpeed = (hasValidDoppler && dopplerSpeed >= 0.45)
+            const blendedSpeed = (hasValidDoppler && dopplerSpeed >= 0.35)
               ? 0.65 * dopplerSpeed + 0.35 * anchorSpeedMps
               : anchorSpeedMps;
             rawSpeed = Math.min(blendedSpeed, maxAllowedMps);
@@ -5448,32 +5449,137 @@
         err.code === 1 ? "GPS denied" : "GPS weak";
     }
 
+    // ==========================================
+    // Lock Screen Live Readout (MediaSession) & Background GPS Bridge
+    // ==========================================
+    let lockScreenAudioCtx = null;
+    let lockScreenGainNode = null;
+    let lockScreenOscNode = null;
+    let lastLockScreenSecond = -1;
+    let bgGeoWatcherId = null;
+
+    function startLockScreenLiveWidget() {
+      if (!("mediaSession" in navigator)) return;
+      try {
+        // Keep a zero-volume Web Audio node alive so iOS surfaces the MediaSession Lock Screen card
+        // without interrupting SiriusXM, Spotify, or Apple Music.
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx && !lockScreenAudioCtx) {
+          lockScreenAudioCtx = new AudioCtx();
+          const osc = lockScreenAudioCtx.createOscillator();
+          const gain = lockScreenAudioCtx.createGain();
+          osc.frequency.value = 120;
+          gain.gain.value = 0.00001; // Inaudible keep-alive signal
+          osc.connect(gain);
+          gain.connect(lockScreenAudioCtx.destination);
+          osc.start();
+          lockScreenOscNode = osc;
+          lockScreenGainNode = gain;
+        }
+        if (lockScreenAudioCtx && lockScreenAudioCtx.state === "suspended") {
+          lockScreenAudioCtx.resume().catch(() => {});
+        }
+      } catch {}
+
+      try {
+        navigator.mediaSession.playbackState = "playing";
+        navigator.mediaSession.setActionHandler("pause", () => {
+          if (sessionState === "running") pauseTracking();
+        });
+        navigator.mediaSession.setActionHandler("play", () => {
+          if (sessionState === "paused") startOrResumeTracking();
+        });
+      } catch {}
+
+      lastLockScreenSecond = -1;
+      updateLockScreenLiveWidget(true);
+    }
+
+    function updateLockScreenLiveWidget(force = false) {
+      if (!("mediaSession" in navigator) || sessionState !== "running" || !currentTrip) return;
+      const wholeSec = Math.floor(currentTrip.elapsedSeconds || 0);
+      if (!force && wholeSec === lastLockScreenSecond) return;
+      lastLockScreenSecond = wholeSec;
+
+      const timeStr = formatDuration(wholeSec);
+      const distStr = formatDistNum(currentTrip.distanceMeters || 0);
+      const actLabel = getActivityLabel(activityType);
+
+      try {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: `${distStr}  •  ${timeStr}`,
+          artist: `${actLabel} Active • Babci Running App`,
+          album: "Live GPS Workout"
+        });
+        navigator.mediaSession.playbackState = "playing";
+        if (typeof navigator.mediaSession.setPositionState === "function") {
+          navigator.mediaSession.setPositionState({
+            duration: Math.max(3600, wholeSec + 60),
+            playbackRate: 1.0,
+            position: wholeSec
+          });
+        }
+      } catch {}
+    }
+
+    function stopLockScreenLiveWidget() {
+      if ("mediaSession" in navigator) {
+        try {
+          navigator.mediaSession.playbackState = sessionState === "paused" ? "paused" : "none";
+          if (sessionState !== "paused") {
+            navigator.mediaSession.metadata = null;
+          }
+        } catch {}
+      }
+      if (lockScreenAudioCtx && sessionState !== "running") {
+        try { lockScreenAudioCtx.suspend(); } catch {}
+      }
+    }
+
     let capacitorWatchCallbackId = null;
 
     function startActiveGpsWatch(successCb, errorCb) {
-      const CapGeo = window.Capacitor?.Plugins?.Geolocation;
-      if (IS_CAPACITOR_NATIVE && CapGeo && typeof CapGeo.watchPosition === "function") {
-        CapGeo.watchPosition(
-          { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
-          (position, err) => {
-            if (err) {
-              errorCb(err);
-            } else if (position) {
-              successCb(position);
+      clearActiveGpsWatch();
+
+      // 1. Native iOS BackgroundGeolocation plugin (continues updating CLLocationManager while screen is locked)
+      const BgGeo = window.Capacitor?.Plugins?.BackgroundGeolocation;
+      if (IS_CAPACITOR_NATIVE && BgGeo && typeof BgGeo.addWatcher === "function") {
+        BgGeo.addWatcher(
+          {
+            backgroundMessage: "Tracking your workout GPS in the background.",
+            backgroundTitle: "Babci Running App Active",
+            requestPermissions: true,
+            stale: false,
+            distanceFilter: 2
+          },
+          (location, error) => {
+            if (error) {
+              if (error.code === "NOT_AUTHORIZED") {
+                errorCb({ code: 1, message: "Background location permission denied." });
+              }
+              return;
+            }
+            if (location) {
+              successCb({
+                timestamp: typeof location.time === "number" ? location.time : Date.now(),
+                coords: {
+                  latitude: location.latitude,
+                  longitude: location.longitude,
+                  accuracy: location.accuracy ?? 8,
+                  altitude: location.altitude ?? null,
+                  altitudeAccuracy: location.altitudeAccuracy ?? null,
+                  speed: typeof location.speed === "number" ? location.speed : -1,
+                  heading: typeof location.bearing === "number" ? location.bearing : null
+                }
+              });
             }
           }
-        ).then((cbId) => {
-          capacitorWatchCallbackId = cbId;
-        }).catch(() => {
-          watchId = navigator.geolocation.watchPosition(successCb, errorCb, {
-            enableHighAccuracy: true,
-            maximumAge: 0,
-            timeout: 15000
-          });
-        });
-        return;
+        ).then((watcherId) => {
+          bgGeoWatcherId = watcherId;
+        }).catch(() => {});
       }
 
+      // 2. Foreground CoreLocation stream via WKWebView's navigator.geolocation bridge
       watchId = navigator.geolocation.watchPosition(successCb, errorCb, {
         enableHighAccuracy: true,
         maximumAge: 0,
@@ -5482,6 +5588,11 @@
     }
 
     function clearActiveGpsWatch() {
+      const BgGeo = window.Capacitor?.Plugins?.BackgroundGeolocation;
+      if (bgGeoWatcherId !== null && BgGeo && typeof BgGeo.removeWatcher === "function") {
+        BgGeo.removeWatcher({ id: bgGeoWatcherId }).catch(() => {});
+        bgGeoWatcherId = null;
+      }
       const CapGeo = window.Capacitor?.Plugins?.Geolocation;
       if (capacitorWatchCallbackId !== null && CapGeo && typeof CapGeo.clearWatch === "function") {
         CapGeo.clearWatch({ id: capacitorWatchCallbackId }).catch(() => {});
@@ -5529,15 +5640,31 @@
       baseActiveKmSeconds = currentTrip.activeKmSeconds || 0;
       segmentRunStartEpochMs = startNow;
       lastAnchorEpochMs = startNow;
+      lastMoveEpochMs = startNow;
       resetGpsKalmanFilter();
+      if (preRunGpsInfo && preRunGpsInfo.coords && currentTrip.path.length === 0) {
+        const c0 = preRunGpsInfo.coords;
+        lastCoords = { latitude: c0.latitude, longitude: c0.longitude };
+        lastGpsTimestamp = startNow;
+        stationaryAnchor = { lat: c0.latitude, lng: c0.longitude, tsMs: startNow };
+        currentTrip.path.push({
+          lat: c0.latitude,
+          lng: c0.longitude,
+          alt: typeof c0.altitude === "number" ? c0.altitude : null,
+          altSource: "GPS",
+          speedMps: 0,
+          timestamp: startNow
+        });
+      }
       sessionState = "running";
 
       gpsStatusEl.className = "status-pill searching";
       gpsStatusTextEl.textContent = "Acquiring GPS…";
 
-      // Paint running state & start clock heartbeat BEFORE invoking native Capacitor bridges
+      // Paint running state, start clock heartbeat & Lock Screen live readout BEFORE invoking native bridges
       render();
       startLiveClockHeartbeat();
+      startLockScreenLiveWidget();
 
       clearActiveGpsWatch();
       setTimeout(() => {
@@ -5572,6 +5699,7 @@
 
       clearActiveGpsWatch();
       stopLiveClockHeartbeat();
+      stopLockScreenLiveWidget();
       saveActiveTripDraft();
 
       gpsStatusEl.className = "status-pill paused";
@@ -5587,6 +5715,7 @@
       }
       clearActiveGpsWatch();
       stopLiveClockHeartbeat();
+      stopLockScreenLiveWidget();
       clearInterval(autoSaveInterval);
       segmentRunStartEpochMs = null;
       baseElapsedSeconds = 0;
