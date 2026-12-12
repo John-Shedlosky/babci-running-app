@@ -1627,9 +1627,26 @@
     .water-ripple {
       animation: waterShimmer 1.6s ease-in-out infinite;
     }
+
+    @keyframes wkClockHeartbeat {
+      0%   { opacity: 0.99; transform: translateZ(0); }
+      100% { opacity: 1.0;  transform: translateZ(0); }
+    }
+
+    #wkClockPulseNode {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 2px;
+      height: 2px;
+      pointer-events: none;
+      z-index: 9999;
+      animation: wkClockHeartbeat 0.5s linear infinite;
+    }
   </style>
 </head>
 <body>
+  <div id="wkClockPulseNode" aria-hidden="true"></div>
 
 
   <!-- Paused Action Modal (Resume or Stop Workout) -->
@@ -1652,7 +1669,7 @@
     <div class="modal-card" style="max-width: 440px;">
       <div class="eyebrow" style="display:flex; justify-content:space-between; align-items:center;">
         <span>About This App</span>
-        <span id="aboutBuildBadge" style="background:var(--accent-dim); border:1px solid rgba(16,185,129,0.45); color:var(--accent); padding:2px 8px; border-radius:999px; font-size:0.7rem;">Build v62</span>
+        <span id="aboutBuildBadge" style="background:var(--accent-dim); border:1px solid rgba(16,185,129,0.45); color:var(--accent); padding:2px 8px; border-radius:999px; font-size:0.7rem;">Build v63</span>
       </div>
       <h2 style="font-size: 1.25rem; line-height: 1.25;">Alexandra and Brooke Running App Built for Babci, Dzia Dzia, Friends &amp; Family</h2>
       <div class="modal-body-scroll" style="margin-bottom: 12px;">
@@ -1671,7 +1688,7 @@
             <strong>THE SOFTWARE IS PROVIDED &ldquo;AS IS&rdquo;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.</strong>
           </div>
           <div id="aboutVersionFooter" style="margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 0.78rem; font-weight: 700; color: var(--accent);">
-            Installed Build: v62 (2026-12-11) — Native iOS Capacitor Edition
+            Installed Build: v63 (2026-12-11) — Native iOS Capacitor Edition
           </div>
           <div style="margin-top: 10px;">
             <a href="https://opensource.org/license/mit" target="_blank" rel="noopener noreferrer" style="color: var(--accent); font-size: 0.82rem; font-weight: 700; text-decoration: underline;">
@@ -2328,12 +2345,9 @@
   <!-- Main Dashboard -->
   <main class="app" id="app">
     <header>
-      <div style="display:flex; align-items:center; gap:6px;">
-        <div class="status-pill" id="gpsStatus">
-          <span class="status-dot"></span>
-          <span id="gpsStatusText">GPS off</span>
-        </div>
-        <span id="headerBuildPill" style="font-size:0.68rem; font-weight:700; color:var(--muted); background:var(--surface); border:1px solid var(--border); padding:4px 7px; border-radius:999px;">v62</span>
+      <div class="status-pill" id="gpsStatus">
+        <span class="status-dot"></span>
+        <span id="gpsStatusText">GPS off</span>
       </div>
 
       <div class="header-actions">
@@ -2452,7 +2466,7 @@
     // ==========================================
     // 1. Constants & State
     // ==========================================
-    const APP_BUILD_VERSION = "v62";
+    const APP_BUILD_VERSION = "v63";
     const APP_BUILD_DATE = "2026-12-11";
     const STORAGE_TRIPS_KEY = "fitness_gps_trips_v4";
     const STORAGE_ACTIVE_KEY = "fitness_gps_active_v4";
@@ -3342,6 +3356,15 @@
       return clockWorker;
     }
 
+    const wkClockPulseNode = document.getElementById("wkClockPulseNode");
+    if (wkClockPulseNode) {
+      wkClockPulseNode.addEventListener("animationiteration", () => {
+        if (sessionState === "running") {
+          syncElapsedFromWallClock(true);
+        }
+      });
+    }
+
     function startLiveClockHeartbeat() {
       clearInterval(timerInterval);
       if (timerRafId !== null) {
@@ -3964,7 +3987,8 @@
       const formattedElapsed = formatDuration(elapsedSec);
       if (elapsedTimeEl.textContent !== formattedElapsed) {
         elapsedTimeEl.textContent = formattedElapsed;
-        // Force iOS WKWebView compositor layer repaint so updated digits paint immediately without needing a focus switch
+        // Force WebKit layout & compositor repaint on iOS WKWebView
+        void elapsedTimeEl.offsetWidth;
         elapsedTimeEl.style.transform = elapsedTimeEl.style.transform === "translateZ(0px)" ? "translate3d(0,0,0)" : "translateZ(0px)";
       }
 
@@ -5480,10 +5504,11 @@
         savedStatusTimeout = null;
       }
       stopPreRunGpsProbe();
-      configureAmbientAudioSession();
       pauseModalOverlay.classList.add("hidden");
 
-      primeIosSpeechAndAudio();
+      if (!IS_CAPACITOR_NATIVE) {
+        primeIosSpeechAndAudio();
+      }
 
       if (sessionState === "idle" || sessionState === "completed" || !currentTrip) {
         currentTrip = createNewTrip();
@@ -5510,18 +5535,22 @@
       gpsStatusEl.className = "status-pill searching";
       gpsStatusTextEl.textContent = "Acquiring GPS…";
 
-      clearActiveGpsWatch();
-      startActiveGpsWatch(onPosition, onPositionError);
-
-      // Immediately transition UI & render 0:00 before starting async native bridges
+      // Paint running state & start clock heartbeat BEFORE invoking native Capacitor bridges
       render();
       startLiveClockHeartbeat();
+
+      clearActiveGpsWatch();
+      setTimeout(() => {
+        if (sessionState === "running") {
+          startActiveGpsWatch(onPosition, onPositionError);
+        }
+      }, 50);
 
       clearInterval(autoSaveInterval);
       autoSaveInterval = setInterval(saveActiveTripDraft, 10000);
 
-      if (awakeEnabled) {
-        setTimeout(() => toggleAwake(true), 120);
+      if (awakeEnabled && !IS_CAPACITOR_NATIVE) {
+        setTimeout(() => toggleAwake(true), 250);
       }
     }
 
@@ -7027,8 +7056,6 @@ ${trkpts}
       window.addEventListener("touchstart", retryWakeLockOnFirstGesture, { passive: true });
       window.addEventListener("click", retryWakeLockOnFirstGesture, { passive: true });
 
-      const headerPill = document.getElementById("headerBuildPill");
-      if (headerPill) headerPill.textContent = APP_BUILD_VERSION;
       updateTripCountBadge();
       startPreRunGpsProbe();
       render();
