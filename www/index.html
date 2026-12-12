@@ -1650,7 +1650,10 @@
   <!-- About Modal -->
   <div class="overlay hidden" id="aboutOverlay" style="z-index: 1200;">
     <div class="modal-card" style="max-width: 440px;">
-      <div class="eyebrow">About This App</div>
+      <div class="eyebrow" style="display:flex; justify-content:space-between; align-items:center;">
+        <span>About This App</span>
+        <span id="aboutBuildBadge" style="background:var(--accent-dim); border:1px solid rgba(16,185,129,0.45); color:var(--accent); padding:2px 8px; border-radius:999px; font-size:0.7rem;">Build v60</span>
+      </div>
       <h2 style="font-size: 1.25rem; line-height: 1.25;">Alexandra and Brooke Running App Built for Babci, Dzia Dzia, Friends &amp; Family</h2>
       <div class="modal-body-scroll" style="margin-bottom: 12px;">
         <p style="color: var(--text); font-weight: 600; margin-bottom: 10px;">
@@ -1666,6 +1669,9 @@
             Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the &ldquo;Software&rdquo;), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:<br /><br />
             The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.<br /><br />
             <strong>THE SOFTWARE IS PROVIDED &ldquo;AS IS&rdquo;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.</strong>
+          </div>
+          <div id="aboutVersionFooter" style="margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 0.78rem; font-weight: 700; color: var(--accent);">
+            Installed Build: v60 (2026-12-11) — Native iOS Capacitor Edition
           </div>
           <div style="margin-top: 10px;">
             <a href="https://opensource.org/license/mit" target="_blank" rel="noopener noreferrer" style="color: var(--accent); font-size: 0.82rem; font-weight: 700; text-decoration: underline;">
@@ -2443,6 +2449,8 @@
     // ==========================================
     // 1. Constants & State
     // ==========================================
+    const APP_BUILD_VERSION = "v60";
+    const APP_BUILD_DATE = "2026-12-11";
     const STORAGE_TRIPS_KEY = "fitness_gps_trips_v4";
     const STORAGE_ACTIVE_KEY = "fitness_gps_active_v4";
     const STORAGE_AWAKE_KEY = "fitness_gps_keep_awake";
@@ -2503,6 +2511,11 @@
     let lastCoords = null;
     let lastGpsTimestamp = null;
     let lastAnchorEpochMs = null;
+    let segmentRunStartEpochMs = null;
+    let baseElapsedSeconds = 0;
+    let baseActiveMileSeconds = 0;
+    let baseActiveKmSeconds = 0;
+    let timerRafId = null;
     let currentSpeedMps = null;
     let smoothedSpeedMps = null;
     let currentAltitudeMeters = null;
@@ -3273,13 +3286,18 @@
     function syncElapsedFromWallClock(shouldRender = true) {
       if (sessionState !== "running" || !currentTrip) return;
       const nowEpoch = Date.now();
+      if (segmentRunStartEpochMs === null) {
+        segmentRunStartEpochMs = nowEpoch;
+      }
+      const segmentElapsedSec = Math.max(0, (nowEpoch - segmentRunStartEpochMs) / 1000);
+      currentTrip.elapsedSeconds = baseElapsedSeconds + segmentElapsedSec;
+      currentTrip.activeMileSeconds = baseActiveMileSeconds + segmentElapsedSec;
+      currentTrip.activeKmSeconds = baseActiveKmSeconds + segmentElapsedSec;
+
       if (lastAnchorEpochMs !== null) {
         const dtSec = (nowEpoch - lastAnchorEpochMs) / 1000;
         if (dtSec > 0) {
-          currentTrip.elapsedSeconds += dtSec;
-          currentTrip.activeMileSeconds += dtSec;
-          currentTrip.activeKmSeconds += dtSec;
-          const isActivelyMoving = (nowEpoch - lastMoveEpochMs) <= 2500 && (smoothedSpeedMps || 0) >= 0.45;
+          const isActivelyMoving = (nowEpoch - lastMoveEpochMs) <= 2800 && (smoothedSpeedMps || 0) >= 0.45;
           if (isActivelyMoving) {
             const activeSpeed = currentSpeedMps || smoothedSpeedMps || 0;
             const hourlyRate = computeHourlyCalorieRate(activeSpeed, 0, activityType, getUserWeightKg());
@@ -3289,6 +3307,43 @@
       }
       lastAnchorEpochMs = nowEpoch;
       if (shouldRender) render();
+    }
+
+    function startLiveClockHeartbeat() {
+      clearInterval(timerInterval);
+      if (timerRafId !== null) {
+        cancelAnimationFrame(timerRafId);
+        timerRafId = null;
+      }
+      timerInterval = setInterval(() => {
+        if (sessionState === "running") {
+          syncElapsedFromWallClock(true);
+        }
+      }, 250);
+
+      let lastRafSecond = -1;
+      const rafTick = () => {
+        if (sessionState !== "running") {
+          timerRafId = null;
+          return;
+        }
+        const wholeSec = Math.floor(Date.now() / 250);
+        if (wholeSec !== lastRafSecond) {
+          lastRafSecond = wholeSec;
+          syncElapsedFromWallClock(true);
+        }
+        timerRafId = requestAnimationFrame(rafTick);
+      };
+      timerRafId = requestAnimationFrame(rafTick);
+    }
+
+    function stopLiveClockHeartbeat() {
+      clearInterval(timerInterval);
+      timerInterval = null;
+      if (timerRafId !== null) {
+        cancelAnimationFrame(timerRafId);
+        timerRafId = null;
+      }
     }
 
     function recordDistanceIntoUnitSplits(trip, segmentMeters, splitLenMeters, listKey, activeDistKey, activeSecKey, announceUnit) {
@@ -3320,6 +3375,12 @@
           remMeters -= needed;
           trip[activeDistKey] = 0;
           trip[activeSecKey] = Math.max(0, trip[activeSecKey] - timeSlice);
+          const currentSegElapsed = segmentRunStartEpochMs !== null ? Math.max(0, (Date.now() - segmentRunStartEpochMs) / 1000) : 0;
+          if (activeSecKey === "activeMileSeconds") {
+            baseActiveMileSeconds = trip.activeMileSeconds - currentSegElapsed;
+          } else if (activeSecKey === "activeKmSeconds") {
+            baseActiveKmSeconds = trip.activeKmSeconds - currentSegElapsed;
+          }
         } else {
           trip[activeDistKey] += remMeters;
           remMeters = 0;
@@ -3861,23 +3922,25 @@
         preRunGpsPanel.style.display = "none";
         mainSplitsTable.style.display = "table";
 
-        if (shouldRefreshSecondary) {
+        const isLiveSession = sessionState === "running" || sessionState === "paused";
+        const liveSplits = currentTrip ? getSplitsForDisplay(currentTrip, isLiveSession) : [];
+        const completedCount = currentTrip
+          ? (isMph ? currentTrip.mileSplits.length : currentTrip.kmSplits.length)
+          : 0;
+        mainSplitsCount.textContent = !currentTrip
+          ? "Ready"
+          : sessionState === "completed"
+            ? `Finished (${completedCount} full)`
+            : `${completedCount} completed`;
+
+        const activeLiveRowTimeCell = mainSplitsBody.querySelector("tr.live-row td:last-child");
+        const latestLiveSplit = liveSplits.length ? liveSplits[liveSplits.length - 1] : null;
+        if (isLiveSession && activeLiveRowTimeCell && latestLiveSplit && latestLiveSplit.isLive && !shouldRefreshSecondary) {
+          activeLiveRowTimeCell.textContent = formatDuration(latestLiveSplit.durationSeconds);
+        } else {
           const wasNearBottom =
             mainSplitsScroll.scrollHeight - mainSplitsScroll.scrollTop - mainSplitsScroll.clientHeight < 40;
-
-          const isLiveSession = sessionState === "running" || sessionState === "paused";
-          const liveSplits = currentTrip ? getSplitsForDisplay(currentTrip, isLiveSession) : [];
-          const completedCount = currentTrip
-            ? (isMph ? currentTrip.mileSplits.length : currentTrip.kmSplits.length)
-            : 0;
-          mainSplitsCount.textContent = !currentTrip
-            ? "Ready"
-            : sessionState === "completed"
-              ? `Finished (${completedCount} full)`
-              : `${completedCount} completed`;
-
           renderSplitsTableRows(mainSplitsBody, liveSplits, distStats);
-
           if (wasNearBottom) {
             mainSplitsScroll.scrollTop = mainSplitsScroll.scrollHeight;
           }
@@ -5381,7 +5444,12 @@
       speedSampleBuffer = [];
       lastHeroDisplayUpdateMs = 0;
       lastSecondaryDisplayUpdateMs = 0;
-      lastAnchorEpochMs = Date.now();
+      const startNow = Date.now();
+      baseElapsedSeconds = currentTrip.elapsedSeconds || 0;
+      baseActiveMileSeconds = currentTrip.activeMileSeconds || 0;
+      baseActiveKmSeconds = currentTrip.activeKmSeconds || 0;
+      segmentRunStartEpochMs = startNow;
+      lastAnchorEpochMs = startNow;
       resetGpsKalmanFilter();
       sessionState = "running";
 
@@ -5391,8 +5459,7 @@
       clearActiveGpsWatch();
       startActiveGpsWatch(onPosition, onPositionError);
 
-      clearInterval(timerInterval);
-      timerInterval = setInterval(() => syncElapsedFromWallClock(true), 250);
+      startLiveClockHeartbeat();
 
       clearInterval(autoSaveInterval);
       autoSaveInterval = setInterval(saveActiveTripDraft, 10000);
@@ -5406,6 +5473,10 @@
       syncElapsedFromWallClock(false);
       sessionState = "paused";
       resetGpsKalmanFilter();
+      baseElapsedSeconds = currentTrip ? (currentTrip.elapsedSeconds || 0) : 0;
+      baseActiveMileSeconds = currentTrip ? (currentTrip.activeMileSeconds || 0) : 0;
+      baseActiveKmSeconds = currentTrip ? (currentTrip.activeKmSeconds || 0) : 0;
+      segmentRunStartEpochMs = null;
       lastAnchorEpochMs = null;
       currentSpeedMps = 0;
       smoothedSpeedMps = 0;
@@ -5414,7 +5485,7 @@
       lastSecondaryDisplayUpdateMs = 0;
 
       clearActiveGpsWatch();
-      clearInterval(timerInterval);
+      stopLiveClockHeartbeat();
       saveActiveTripDraft();
 
       gpsStatusEl.className = "status-pill paused";
@@ -5429,8 +5500,12 @@
         syncElapsedFromWallClock(false);
       }
       clearActiveGpsWatch();
-      clearInterval(timerInterval);
+      stopLiveClockHeartbeat();
       clearInterval(autoSaveInterval);
+      segmentRunStartEpochMs = null;
+      baseElapsedSeconds = 0;
+      baseActiveMileSeconds = 0;
+      baseActiveKmSeconds = 0;
 
       configureAmbientAudioSession();
 
@@ -5920,6 +5995,7 @@ ${trkpts}
       if (document.visibilityState === "visible") {
         if (sessionState === "running") {
           syncElapsedFromWallClock(true);
+          startLiveClockHeartbeat();
         }
         if (awakeEnabled) {
           toggleAwake(true);
@@ -5927,6 +6003,13 @@ ${trkpts}
       } else if (sessionState === "running") {
         syncElapsedFromWallClock(false);
         saveActiveTripDraft();
+      }
+    });
+
+    window.addEventListener("focus", () => {
+      if (sessionState === "running") {
+        syncElapsedFromWallClock(true);
+        startLiveClockHeartbeat();
       }
     });
 
@@ -6831,6 +6914,10 @@ ${trkpts}
 
       const aboutOverlay = document.getElementById("aboutOverlay");
       document.getElementById("openAboutBtn").addEventListener("click", () => {
+        const badge = document.getElementById("aboutBuildBadge");
+        const footer = document.getElementById("aboutVersionFooter");
+        if (badge) badge.textContent = `Build ${APP_BUILD_VERSION}`;
+        if (footer) footer.textContent = `Installed Build: ${APP_BUILD_VERSION} (${APP_BUILD_DATE}) — Native iOS Capacitor Edition`;
         aboutOverlay.classList.remove("hidden");
       });
 
