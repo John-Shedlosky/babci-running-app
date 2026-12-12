@@ -12,6 +12,7 @@
   "type": "commonjs",
   "dependencies": {
     "@capacitor-community/background-geolocation": "^2.0.0",
+    "@capacitor-community/bluetooth-le": "^8.4.0",
     "@capacitor-community/keep-awake": "^8.0.1",
     "@capacitor/cli": "^9.1.1",
     "@capacitor/core": "^9.1.1",
