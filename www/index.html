@@ -1652,7 +1652,7 @@
     <div class="modal-card" style="max-width: 440px;">
       <div class="eyebrow" style="display:flex; justify-content:space-between; align-items:center;">
         <span>About This App</span>
-        <span id="aboutBuildBadge" style="background:var(--accent-dim); border:1px solid rgba(16,185,129,0.45); color:var(--accent); padding:2px 8px; border-radius:999px; font-size:0.7rem;">Build v60</span>
+        <span id="aboutBuildBadge" style="background:var(--accent-dim); border:1px solid rgba(16,185,129,0.45); color:var(--accent); padding:2px 8px; border-radius:999px; font-size:0.7rem;">Build v61</span>
       </div>
       <h2 style="font-size: 1.25rem; line-height: 1.25;">Alexandra and Brooke Running App Built for Babci, Dzia Dzia, Friends &amp; Family</h2>
       <div class="modal-body-scroll" style="margin-bottom: 12px;">
@@ -1671,7 +1671,7 @@
             <strong>THE SOFTWARE IS PROVIDED &ldquo;AS IS&rdquo;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.</strong>
           </div>
           <div id="aboutVersionFooter" style="margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 0.78rem; font-weight: 700; color: var(--accent);">
-            Installed Build: v60 (2026-12-11) — Native iOS Capacitor Edition
+            Installed Build: v61 (2026-12-11) — Native iOS Capacitor Edition
           </div>
           <div style="margin-top: 10px;">
             <a href="https://opensource.org/license/mit" target="_blank" rel="noopener noreferrer" style="color: var(--accent); font-size: 0.82rem; font-weight: 700; text-decoration: underline;">
@@ -2328,9 +2328,12 @@
   <!-- Main Dashboard -->
   <main class="app" id="app">
     <header>
-      <div class="status-pill" id="gpsStatus">
-        <span class="status-dot"></span>
-        <span id="gpsStatusText">GPS off</span>
+      <div style="display:flex; align-items:center; gap:6px;">
+        <div class="status-pill" id="gpsStatus">
+          <span class="status-dot"></span>
+          <span id="gpsStatusText">GPS off</span>
+        </div>
+        <span id="headerBuildPill" style="font-size:0.68rem; font-weight:700; color:var(--muted); background:var(--surface); border:1px solid var(--border); padding:4px 7px; border-radius:999px;">v61</span>
       </div>
 
       <div class="header-actions">
@@ -2449,7 +2452,7 @@
     // ==========================================
     // 1. Constants & State
     // ==========================================
-    const APP_BUILD_VERSION = "v60";
+    const APP_BUILD_VERSION = "v61";
     const APP_BUILD_DATE = "2026-12-11";
     const STORAGE_TRIPS_KEY = "fitness_gps_trips_v4";
     const STORAGE_ACTIVE_KEY = "fitness_gps_active_v4";
@@ -3309,27 +3312,63 @@
       if (shouldRender) render();
     }
 
+    let clockWorker = null;
+
+    function ensureClockWorker() {
+      if (clockWorker) return clockWorker;
+      try {
+        const workerCode = `
+          let iv = null;
+          self.onmessage = function(e) {
+            if (e.data === "start") {
+              if (iv) clearInterval(iv);
+              iv = setInterval(() => self.postMessage("tick"), 250);
+            } else if (e.data === "stop") {
+              if (iv) { clearInterval(iv); iv = null; }
+            }
+          };
+        `;
+        const blob = new Blob([workerCode], { type: "application/javascript" });
+        const url = URL.createObjectURL(blob);
+        clockWorker = new Worker(url);
+        clockWorker.onmessage = () => {
+          if (sessionState === "running") {
+            syncElapsedFromWallClock(true);
+          }
+        };
+      } catch {
+        clockWorker = null;
+      }
+      return clockWorker;
+    }
+
     function startLiveClockHeartbeat() {
       clearInterval(timerInterval);
       if (timerRafId !== null) {
         cancelAnimationFrame(timerRafId);
         timerRafId = null;
       }
+
+      const cw = ensureClockWorker();
+      if (cw) {
+        try { cw.postMessage("start"); } catch {}
+      }
+
       timerInterval = setInterval(() => {
         if (sessionState === "running") {
           syncElapsedFromWallClock(true);
         }
       }, 250);
 
-      let lastRafSecond = -1;
+      let lastRafQuarter = -1;
       const rafTick = () => {
         if (sessionState !== "running") {
           timerRafId = null;
           return;
         }
-        const wholeSec = Math.floor(Date.now() / 250);
-        if (wholeSec !== lastRafSecond) {
-          lastRafSecond = wholeSec;
+        const quarterSec = Math.floor(Date.now() / 250);
+        if (quarterSec !== lastRafQuarter) {
+          lastRafQuarter = quarterSec;
           syncElapsedFromWallClock(true);
         }
         timerRafId = requestAnimationFrame(rafTick);
@@ -3340,6 +3379,9 @@
     function stopLiveClockHeartbeat() {
       clearInterval(timerInterval);
       timerInterval = null;
+      if (clockWorker) {
+        try { clockWorker.postMessage("stop"); } catch {}
+      }
       if (timerRafId !== null) {
         cancelAnimationFrame(timerRafId);
         timerRafId = null;
@@ -5459,13 +5501,16 @@
       clearActiveGpsWatch();
       startActiveGpsWatch(onPosition, onPositionError);
 
+      // Immediately transition UI & render 0:00 before starting async native bridges
+      render();
       startLiveClockHeartbeat();
 
       clearInterval(autoSaveInterval);
       autoSaveInterval = setInterval(saveActiveTripDraft, 10000);
 
-      if (awakeEnabled) toggleAwake(true);
-      render();
+      if (awakeEnabled) {
+        setTimeout(() => toggleAwake(true), 120);
+      }
     }
 
     function pauseTracking() {
@@ -6968,6 +7013,8 @@ ${trkpts}
       window.addEventListener("touchstart", retryWakeLockOnFirstGesture, { passive: true });
       window.addEventListener("click", retryWakeLockOnFirstGesture, { passive: true });
 
+      const headerPill = document.getElementById("headerBuildPill");
+      if (headerPill) headerPill.textContent = APP_BUILD_VERSION;
       updateTripCountBadge();
       startPreRunGpsProbe();
       render();
